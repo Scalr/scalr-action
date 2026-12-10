@@ -5,12 +5,20 @@ const {
   getHomeDir,
   getTerraformRcPath,
   getWrapperSourcePath,
-  main,
+  main: realMain,
   resolveLatestScalrCliVersion,
-  runAction,
+  runAction: realRunAction,
   validateWorkspaceInputs,
   validateRequestedVersion,
 } = require("../terraform");
+
+// The fake toolcache returns placeholder archive paths, so skip checksum
+// verification unless a test opts in with its own verifyDownloadChecksumImpl.
+const skipChecksum = async () => {};
+const runAction = (options) =>
+  realRunAction({ verifyDownloadChecksumImpl: skipChecksum, ...options });
+const main = (options) =>
+  realMain({ verifyDownloadChecksumImpl: skipChecksum, ...options });
 
 function createCore(inputs = {}) {
   const infoMessages = [];
@@ -63,10 +71,15 @@ function createToolcache() {
 
 function createFs() {
   const writes = [];
+  const chmods = [];
   return {
     writeFile: async (file, contents, options) => {
       writes.push({ file, contents, options });
     },
+    chmod: async (file, mode) => {
+      chmods.push({ file, mode });
+    },
+    chmods,
     writes,
   };
 }
@@ -361,7 +374,7 @@ test("main reports missing workspace when autodetect is requested", async () => 
       ok: true,
       url: "https://github.com/Scalr/scalr-cli/releases/tag/v0.17.7",
     }),
-    fsModule: { writeFile: async () => {} },
+    fsModule: createFs(),
     ioModule: { cp: async () => {}, mkdirP: async () => {}, mv: async () => {} },
     osModule: {
       arch: () => "x64",
@@ -612,6 +625,11 @@ test("runAction writes credential files with restricted permissions", async () =
       `Expected 0o600 mode on ${write.file}`
     );
   }
+  // writeFile does not change the mode of an existing file, so chmod as well.
+  assert.deepEqual(
+    fsModule.chmods,
+    fsModule.writes.map((write) => ({ file: write.file, mode: 0o600 }))
+  );
 });
 
 test("runAction writes credential files with safe JSON/HCL content", async () => {
@@ -619,9 +637,9 @@ test("runAction writes credential files with safe JSON/HCL content", async () =>
     binary_output: "false",
     binary_version: "1.4.7",
     iac_platform: "terraform",
-    // Adversarial inputs with quotes and backslashes
-    scalr_hostname: 'host.scalr.io" , "injected": "x',
-    scalr_token: 'tok"en\\value',
+    // Adversarial token with quotes, backslashes, newlines and HCL templates
+    scalr_hostname: "host.scalr.io",
+    scalr_token: 'tok"en\\value\n}\ninjected = "x" ${file("/etc/passwd")}',
   });
   const fsModule = createFs();
 
@@ -645,13 +663,134 @@ test("runAction writes credential files with safe JSON/HCL content", async () =>
     "scalr.conf must be valid JSON even with special characters in inputs"
   );
 
-  // terraformrc must not allow injection via unescaped quotes
+  // terraformrc must keep the token inside one quoted HCL string
   const [, terraformRc] = fsModule.writes;
-  assert.doesNotMatch(
-    terraformRc.contents,
-    /"injected"/,
-    "terraformrc must escape quotes in hostname"
+  assert.equal(terraformRc.contents.split("\n").length, 3);
+  assert.doesNotMatch(terraformRc.contents, /^injected/m);
+  assert.doesNotMatch(terraformRc.contents, /[^$]\$\{/);
+});
+
+test("main rejects hostnames that are not plain hosts", async () => {
+  for (const scalr_hostname of [
+    'host.scalr.io" , "injected": "x',
+    "evil.example/path?x=",
+    "host.scalr.io\nother",
+  ]) {
+    const coreModule = createCore({
+      binary_version: "1.4.7",
+      scalr_hostname,
+      scalr_token: "secret",
+    });
+
+    await main({
+      coreModule,
+      fetchImpl: async () => {
+        throw new Error("fetch should not be called");
+      },
+    });
+
+    assert.match(coreModule.failures[0], /Invalid scalr_hostname/);
+  }
+});
+
+test("main rejects binary_version values that are not semantic versions", async () => {
+  for (const binary_version of ["x/../../evil/repo", "1.4", "1.4.7 ", "v1.4.7"]) {
+    const coreModule = createCore({
+      binary_version,
+      scalr_hostname: "example.scalr.io",
+      scalr_token: "secret",
+    });
+
+    await main({
+      coreModule,
+      fetchImpl: async () => {
+        throw new Error("fetch should not be called");
+      },
+    });
+
+    assert.match(coreModule.failures[0], /Invalid binary_version/);
+  }
+});
+
+test("main rejects an autodetected version that is not a semantic version", async () => {
+  const coreModule = createCore({
+    scalr_hostname: "example.scalr.io",
+    scalr_token: "secret",
+    scalr_workspace: "ws-123",
+  });
+  const toolcacheModule = createToolcache();
+
+  await main({
+    coreModule,
+    detectWorkspaceVersionImpl: async () => ({
+      iacPlatform: "tofu",
+      version: "1.0.0/../../../evil",
+    }),
+    env: { HOME: "/tmp/home" },
+    fetchImpl: async () => ({
+      ok: true,
+      url: "https://github.com/Scalr/scalr-cli/releases/tag/v0.17.7",
+    }),
+    fsModule: createFs(),
+    ioModule: { cp: async () => {}, mkdirP: async () => {}, mv: async () => {} },
+    osModule: { arch: () => "x64", platform: () => "linux" },
+    toolcacheModule,
+  });
+
+  assert.match(coreModule.failures[0], /Invalid OpenTofu\/Terraform version/);
+  assert.equal(toolcacheModule.downloads.length, 1);
+});
+
+test("runAction verifies every downloaded archive and stops on a mismatch", async () => {
+  const verified = [];
+  const coreModule = createCore({
+    binary_version: "1.11.5",
+    iac_platform: "tofu",
+    scalr_hostname: "example.scalr.io",
+    scalr_token: "secret",
+  });
+  const toolcacheModule = createToolcache();
+
+  await realMain({
+    coreModule,
+    env: { HOME: "/tmp/home" },
+    fetchImpl: async () => ({
+      ok: true,
+      url: "https://github.com/Scalr/scalr-cli/releases/tag/v0.17.7",
+    }),
+    fsModule: createFs(),
+    ioModule: { cp: async () => {}, mkdirP: async () => {}, mv: async () => {} },
+    osModule: { arch: () => "x64", platform: () => "linux" },
+    toolcacheModule,
+    verifyDownloadChecksumImpl: async (args) => {
+      verified.push(args);
+      if (args.fileName.startsWith("tofu_")) throw new Error("Checksum mismatch");
+    },
+  });
+
+  assert.deepEqual(
+    verified.map(({ archivePath, checksumsUrl, fileName }) => ({
+      archivePath,
+      checksumsUrl,
+      fileName,
+    })),
+    [
+      {
+        archivePath: "archive:1",
+        checksumsUrl:
+          "https://github.com/Scalr/scalr-cli/releases/download/v0.17.7/scalr-cli_0.17.7_SHA256SUMS",
+        fileName: "scalr-cli_0.17.7_linux_amd64.zip",
+      },
+      {
+        archivePath: "archive:2",
+        checksumsUrl:
+          "https://github.com/opentofu/opentofu/releases/download/v1.11.5/tofu_1.11.5_SHA256SUMS",
+        fileName: "tofu_1.11.5_linux_amd64.zip",
+      },
+    ]
   );
+  assert.deepEqual(coreModule.failures, ["Checksum mismatch"]);
+  assert.equal(toolcacheModule.extracts.length, 1);
 });
 
 test("runAction skips downloads when binaries are cached", async () => {

@@ -6,10 +6,11 @@ The `scalr-action` is written in JavaScript that sets up the Scalr and OpenTofu/
 
 - Downloads the latest version of [Scalr CLI](https://github.com/Scalr/scalr-cli), adds it to the `PATH`, and caches it in the runner tool cache so subsequent runs reuse it.
 - Downloads a specific (or autodetected) version of OpenTofu/Terraform CLI, adds it to the `PATH`, and caches it for reuse on subsequent runs.
+- Checks every downloaded archive against the `SHA256SUMS` file of its release and fails if the checksum is missing or does not match.
 - Configures the Scalr CLI and [Terraform CLI configuration file](https://www.terraform.io/docs/commands/cli-config.html) with a Scalr Hostname and Token. Credential files are written with `0600` permissions, and the token is registered via `core.setSecret` so it is masked in all subsequent log output.
 - Optionally: Installs a script to wrap following calls of the `tofu/terraform` binary. Exposes the STDOUT, STDERR, and exit code as outputs named `stdout`, `stderr`, and `exitcode`. Enabled by default.
-- Optionally: After a successful `tofu/terraform apply`, [Terraform output variables](https://www.terraform.io/language/values/outputs) are exported as action output variables. Disabled by default.
-- Optionally: After `tofu/terraform plan` runs on a `pull_request` or `pull_request_target` workflow, posts the plan output as a PR comment that updates in place on subsequent runs. Disabled by default.
+- Optionally: After a successful `tofu/terraform apply`, [Terraform output variables](https://www.terraform.io/language/values/outputs) are exported as action output variables. Values of `sensitive` outputs are masked in logs. Disabled by default.
+- Optionally: After `tofu/terraform plan` runs on a `pull_request` workflow, posts the plan output as a PR comment that updates in place on subsequent runs. Disabled by default.
 - On job completion (including failure) the action's `post:` step deletes the credential files it wrote so tokens do not persist on the runner.
 
 After the action has been used, the following steps in the job can run the standard Opentofu/Terraform commands using [the GitHub Actions `run` command](https://help.github.com/en/actions/reference/workflow-syntax-for-github-actions#jobsjob_idstepsrun).
@@ -136,7 +137,7 @@ Do not set `scalr_workspace` together with `scalr_workspace_name` or `scalr_envi
 
 - `binary_output` - true/false. Export OpenTofu/Terraform output variables as Action output variables after a successful `apply`. The OpenTofu/Terraform wrapper needs to be enabled for this to work. Example: `steps.<step-name>.outputs.<terraform_output_name>`. Disabled by default.
 
-- `pr_comment` - true/false. When set to `true` on a `pull_request` or `pull_request_target` workflow, the plan output from the next `tofu/terraform plan` is posted as a PR comment. The comment is updated in-place on subsequent runs (idempotent). Uses `GITHUB_TOKEN` automatically; no extra configuration is required. Disabled by default.
+- `pr_comment` - true/false. When set to `true` on a `pull_request` workflow, the plan output from the next `tofu/terraform plan` is posted as a PR comment. The comment is updated in-place on subsequent runs (idempotent). Uses `GITHUB_TOKEN` automatically; no extra configuration is required. Disabled by default.
 
 The deprecated inputs `terraform_version`, `terraform_wrapper`, and `terraform_output` are still accepted as aliases for `binary_version`, `binary_wrapper`, and `binary_output` respectively. New workflows should use the `binary_*` names.
 
@@ -154,7 +155,9 @@ The following outputs are available for further steps that call the `tofu/terraf
 
 ## PR plan comments
 
-Set `pr_comment: true` on a workflow triggered by `pull_request` or `pull_request_target` to have the next `tofu/terraform plan` output posted as a comment on the pull request:
+Set `pr_comment: true` on a workflow triggered by `pull_request` to have the next `tofu/terraform plan` output posted as a comment on the pull request:
+
+> **Warning:** do not run `plan` from a `pull_request_target` workflow on code from the pull request. `pull_request_target` gives the job your secrets, and a plan of untrusted code can read them, for example through an `external` data source or a malicious provider. On `pull_request`, GitHub withholds secrets from fork PRs.
 
 ```yaml
 on:
@@ -179,7 +182,7 @@ jobs:
       - run: terraform plan
 ```
 
-The comment includes a hidden `<!-- scalr-action-plan -->` marker so re-runs update the existing comment instead of creating a new one. `GITHUB_TOKEN` is read automatically from the runner environment; the workflow only needs `pull-requests: write` permission. Comment posting failures are non-fatal — the step still exits with the plan's exit code.
+The comment includes a hidden `<!-- scalr-action-plan -->` marker so re-runs update the existing comment instead of creating a new one. Only comments written by `github-actions[bot]` are updated; a marker in anyone else's comment is ignored. `GITHUB_TOKEN` is read automatically from the runner environment; the workflow only needs `pull-requests: write` permission. Comment posting failures are non-fatal — the step still exits with the plan's exit code.
 
 ## Credential cleanup
 

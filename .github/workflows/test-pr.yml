@@ -42,27 +42,19 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # Expressions are resolved here instead of inside `run:` scripts so that
+    # dispatch inputs never become shell code or extra $GITHUB_ENV lines.
+    env:
+      WORKFLOW_REF: ${{ github.event_name == 'workflow_dispatch' && (inputs.ref || github.sha) || github.event.pull_request.head.sha }}
+      BINARY_VERSION: ${{ inputs.binary_version }}
+      IAC_PLATFORM: ${{ inputs.binary_version && inputs.iac_platform || '' }}
+      SCALR_HOSTNAME: ${{ inputs.scalr_hostname || vars.SCALR_HOSTNAME }}
+      SCALR_WORKSPACE: ${{ inputs.scalr_workspace || vars.SCALR_WORKSPACE }}
     steps:
-      - name: Resolve workflow inputs
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "WORKFLOW_REF=${{ github.event.inputs.ref || github.sha }}" >> "$GITHUB_ENV"
-            echo "BINARY_VERSION=${{ github.event.inputs.binary_version }}" >> "$GITHUB_ENV"
-            echo "IAC_PLATFORM=${{ github.event.inputs.iac_platform }}" >> "$GITHUB_ENV"
-            echo "SCALR_HOSTNAME=${{ github.event.inputs.scalr_hostname || vars.SCALR_HOSTNAME }}" >> "$GITHUB_ENV"
-            echo "SCALR_WORKSPACE=${{ github.event.inputs.scalr_workspace || vars.SCALR_WORKSPACE }}" >> "$GITHUB_ENV"
-          else
-            echo "WORKFLOW_REF=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_ENV"
-            echo "BINARY_VERSION=" >> "$GITHUB_ENV"
-            echo "IAC_PLATFORM=" >> "$GITHUB_ENV"
-            echo "SCALR_HOSTNAME=${{ vars.SCALR_HOSTNAME }}" >> "$GITHUB_ENV"
-            echo "SCALR_WORKSPACE=${{ vars.SCALR_WORKSPACE }}" >> "$GITHUB_ENV"
-          fi
-
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ env.WORKFLOW_REF }}
+          persist-credentials: false
 
       - name: Validate configuration
         shell: bash
@@ -103,17 +95,6 @@ jobs:
           command -v scalr >/dev/null && scalr -version || true
           command -v terraform >/dev/null && terraform -version || true
           command -v tofu >/dev/null && tofu -version || true
-
-      - name: Dump workspace metadata
-        if: ${{ always() && env.SCALR_WORKSPACE != '' }}
-        shell: bash
-        continue-on-error: true
-        run: |
-          if command -v scalr >/dev/null; then
-            scalr get-workspace -workspace="$SCALR_WORKSPACE"
-          else
-            echo "scalr CLI not available"
-          fi
 
       - name: Assert expected binary exists
         if: success()
