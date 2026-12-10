@@ -297,7 +297,11 @@ test("runWrapper updates existing PR comment on re-run", async () => {
         return {
           ok: true,
           json: async () => [
-            { id: 99, body: "<!-- scalr-action-plan -->\nold content" },
+            {
+              id: 99,
+              body: "<!-- scalr-action-plan -->\nold content",
+              user: { login: "github-actions[bot]" },
+            },
           ],
         };
       }
@@ -313,6 +317,101 @@ test("runWrapper updates existing PR comment on re-run", async () => {
   assert.equal(fetchCalls.length, 2);
   assert.match(fetchCalls[1].url, /\/issues\/comments\/99$/);
   assert.equal(fetchCalls[1].method, "PATCH");
+});
+
+test("runWrapper ignores marker comments written by other users", async () => {
+  const child = createChild();
+  const fetchCalls = [];
+
+  runWrapper({
+    consoleModule: { log: () => {} },
+    coreModule: {
+      setFailed: () => {},
+      setOutput: () => {},
+      warning: () => {},
+    },
+    cpModule: {
+      execFile: () => {},
+      spawn: () => child,
+    },
+    env: {
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_REPOSITORY: "org/repo",
+      GITHUB_EVENT_PATH: "/event.json",
+      GITHUB_TOKEN: "gh-token",
+      PR_COMMENT: "true",
+    },
+    exit: () => {},
+    argv: ["plan"],
+    fetchImpl: async (url, options) => {
+      fetchCalls.push({ url, method: (options && options.method) || "GET" });
+      if (url.includes("/comments?")) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 13,
+              body: "<!-- scalr-action-plan -->\nplanted",
+              user: { login: "outsider" },
+            },
+          ],
+        };
+      }
+      return { ok: true };
+    },
+    readEventFileImpl: () => JSON.stringify({ pull_request: { number: 7 } }),
+  });
+
+  child.emit("exit", 0);
+
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(fetchCalls.length, 2);
+  assert.match(fetchCalls[1].url, /\/issues\/7\/comments$/);
+  assert.equal(fetchCalls[1].method, "POST");
+});
+
+test("runWrapper masks sensitive Terraform outputs", async () => {
+  const child = createChild();
+  const outputs = [];
+  const secrets = [];
+
+  runWrapper({
+    consoleModule: { log: () => {} },
+    coreModule: {
+      setFailed: () => {},
+      setOutput: (name, value) => outputs.push({ name, value }),
+      setSecret: (value) => secrets.push(value),
+      warning: () => {},
+    },
+    cpModule: {
+      execFile: (_command, _args, callback) =>
+        callback(
+          null,
+          JSON.stringify({
+            endpoint: { value: "example.com", sensitive: false },
+            password: { value: "hunter2", sensitive: true },
+            creds: { value: { user: "admin", key: "abc123" }, sensitive: true },
+          }),
+          ""
+        ),
+      spawn: () => child,
+    },
+    env: { TERRAFORM_OUTPUT: "true" },
+    exit: () => {},
+    argv: ["apply"],
+  });
+
+  child.emit("exit", 0);
+
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.ok(secrets.includes("hunter2"));
+  assert.ok(secrets.includes("admin"));
+  assert.ok(secrets.includes("abc123"));
+  assert.ok(secrets.includes(JSON.stringify({ user: "admin", key: "abc123" })));
+  assert.ok(!secrets.includes("example.com"));
+  assert.ok(outputs.some((o) => o.name === "endpoint"));
 });
 
 test("runWrapper skips PR comment when not in a PR context", async () => {

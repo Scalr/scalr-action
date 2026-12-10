@@ -6,10 +6,15 @@ const core = require("@actions/core");
 const toolcache = require("@actions/tool-cache");
 const io = require("@actions/io");
 const {
+  assertSafeVersion,
+  buildOpenTofuChecksumsUrl,
   buildOpenTofuDownloadUrl,
+  buildScalrCliChecksumsUrl,
   buildScalrCliDownloadUrl,
+  buildTerraformChecksumsUrl,
   buildTerraformDownloadUrl,
 } = require("./download-url");
+const { verifyDownloadChecksum } = require("./checksum");
 const { runCommand } = require("./run-command");
 const {
   detectWorkspaceVersion,
@@ -39,7 +44,10 @@ async function resolveLatestScalrCliVersion(fetchImpl = fetch) {
     );
   }
 
-  return new URL(latest.url).pathname.split("/").pop().replace("v", "");
+  return assertSafeVersion(
+    new URL(latest.url).pathname.split("/").pop().replace(/^v/, ""),
+    "Scalr CLI version"
+  );
 }
 
 function getTerraformRcPath({ env = process.env, platform, iacPlatform }) {
@@ -63,6 +71,21 @@ function validateRequestedVersion(version) {
   if (version && isAutoVersion(version)) {
     throw new Error(
       "binary_version does not support auto/latest values; leave it empty and provide scalr_workspace for autodetect"
+    );
+  }
+  if (version) assertSafeVersion(version, "binary_version");
+}
+
+// The hostname is written into JSON/HCL credential files and used to build the
+// OIDC token exchange URL, so only accept a plain host[:port], optionally with
+// a scheme and a trailing slash.
+const HOSTNAME_PATTERN =
+  /^(https?:\/\/)?[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::\d{1,5})?\/?$/;
+
+function validateHostname(hostname) {
+  if (!HOSTNAME_PATTERN.test(hostname)) {
+    throw new Error(
+      `Invalid scalr_hostname '${hostname}': expected a hostname such as example.scalr.io`
     );
   }
 }
@@ -90,7 +113,24 @@ function validateWorkspaceInputs({
 }
 
 function hclEscape(value) {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\$\{/g, () => "$${")
+    .replace(/%\{/g, "%%{");
+}
+
+// writeFile applies `mode` only when it creates the file, so tighten the mode
+// explicitly in case a credentials file already existed on the runner.
+async function writeCredentialsFile(fsModule, filePath, contents) {
+  await fsModule.writeFile(filePath, contents, { mode: 0o600 });
+  await fsModule.chmod(filePath, 0o600);
+}
+
+function getArchiveFileName(url) {
+  return new URL(url).pathname.split("/").pop();
 }
 
 function getWrapperSourcePath(pathModule = path, entryFilePath) {
@@ -119,9 +159,11 @@ async function runAction({
   buildOpenTofuDownloadUrlImpl = buildOpenTofuDownloadUrl,
   buildScalrCliDownloadUrlImpl = buildScalrCliDownloadUrl,
   buildTerraformDownloadUrlImpl = buildTerraformDownloadUrl,
+  verifyDownloadChecksumImpl = verifyDownloadChecksum,
   entryFilePath,
 } = {}) {
   const hostname = coreModule.getInput("scalr_hostname", { required: true });
+  validateHostname(hostname);
   const providedToken = coreModule.getInput("scalr_token");
   const serviceAccountEmail = coreModule.getInput(
     "scalr_service_account_email"
@@ -183,6 +225,14 @@ async function runAction({
     const scalrCliArchive = await toolcacheModule.downloadTool(scalrCliUrl);
     if (!scalrCliArchive) throw new Error("Failed to download Scalr CLI");
 
+    coreModule.info("Verifying Scalr CLI checksum");
+    await verifyDownloadChecksumImpl({
+      archivePath: scalrCliArchive,
+      checksumsUrl: buildScalrCliChecksumsUrl(scalrCliVersion),
+      fetchImpl,
+      fileName: getArchiveFileName(scalrCliUrl),
+    });
+
     coreModule.info("Decompressing Scalr CLI binary");
     scalrCliPath = await toolcacheModule.extractZip(scalrCliArchive);
     if (!scalrCliPath) throw new Error("Failed to decompress Scalr CLI");
@@ -202,10 +252,10 @@ async function runAction({
   const scalrConfigPath = `${homeDir}/.scalr/scalr.conf`;
   coreModule.info(`Generating Scalr CLI credentials file at ${scalrConfigPath}`);
   await ioModule.mkdirP(pathModule.dirname(scalrConfigPath));
-  await fsModule.writeFile(
+  await writeCredentialsFile(
+    fsModule,
     scalrConfigPath,
-    JSON.stringify({ hostname, token }),
-    { mode: 0o600 }
+    JSON.stringify({ hostname, token })
   );
 
   if (workspaceName && environmentName) {
@@ -251,13 +301,18 @@ async function runAction({
     }
   }
 
+  assertSafeVersion(version, "OpenTofu/Terraform version");
+
   let downloadUrl = "";
+  let checksumsUrl = "";
   if (iacPlatform === "terraform") {
     coreModule.info(`Preparing to download Terraform version ${version}`);
     downloadUrl = buildTerraformDownloadUrlImpl(version, platform, arch);
+    checksumsUrl = buildTerraformChecksumsUrl(version);
   } else {
     coreModule.info(`Preparing to download OpenTofu version ${version}`);
     downloadUrl = buildOpenTofuDownloadUrlImpl(version, platform, arch);
+    checksumsUrl = buildOpenTofuChecksumsUrl(version);
   }
 
   const binaryToolName = wrapper ? `${iacPlatform}-wrapped` : iacPlatform;
@@ -271,6 +326,14 @@ async function runAction({
     );
     const binaryArchive = await toolcacheModule.downloadTool(downloadUrl);
     if (!binaryArchive) throw new Error("Failed to download tofu/terraform");
+
+    coreModule.info("Verifying OpenTofu/Terraform checksum");
+    await verifyDownloadChecksumImpl({
+      archivePath: binaryArchive,
+      checksumsUrl,
+      fetchImpl,
+      fileName: getArchiveFileName(downloadUrl),
+    });
 
     coreModule.info("Decompressing OpenTofu/Terraform binary");
     binaryPath = await toolcacheModule.extractZip(binaryArchive);
@@ -311,10 +374,10 @@ async function runAction({
     `Generating OpenTofu/Terraform credentials file at ${terraformRcPath}`
   );
   await ioModule.mkdirP(pathModule.dirname(terraformRcPath));
-  await fsModule.writeFile(
+  await writeCredentialsFile(
+    fsModule,
     terraformRcPath,
-    `credentials "${hclEscape(hostname)}" {\n  token = "${hclEscape(token)}"\n}`,
-    { mode: 0o600 }
+    `credentials "${hclEscape(hostname)}" {\n  token = "${hclEscape(token)}"\n}`
   );
 
   coreModule.exportVariable("TF_IN_AUTOMATION", "TRUE");

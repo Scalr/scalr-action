@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Downloaded Scalr CLI, Terraform and OpenTofu archives are checked against the `SHA256SUMS` file of their release. A missing or mismatched checksum fails the step.
+- `binary_version`, the autodetected version and the latest Scalr CLI version must be semantic versions such as `1.6.2` or `1.7.0-rc1`. Values such as `x/../../other/repo` could change the download URL and the tool cache path.
+- `scalr_hostname` must be a plain host, optionally with port, scheme and trailing slash.
+- Values of `sensitive` Terraform outputs exported with `binary_output: true` are masked in logs.
+- `pr_comment` only updates comments written by `github-actions[bot]`. Before, any comment with the marker was reused, so an outsider could plant one and later edit the plan shown in it.
+- The token in the RC file also escapes newlines and `${` / `%{` template sequences, and credential files that already exist are reset to `0600`.
+- `undici` is pinned to 6.29.2 or later (TLS validation bypass and DoS advisories).
+- Docs no longer suggest `pull_request_target` for plan comments.
+
+### Repository
+
+- Third-party actions in workflows are pinned to commit SHAs.
+- Workflow inputs are passed through environment variables instead of being interpolated into shell scripts.
+- The `Move tag` workflow only moves `v1` / `test` to an existing release tag that is on `master`.
+- CI fails when the committed `dist/` does not match a fresh build.
+- The integration test no longer prints the test workspace's metadata to public logs.
+
 ## 1.8.0
 
 ### Security

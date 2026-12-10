@@ -11,6 +11,8 @@ function shouldCollectTerraformOutputs({ code, terraformOutput, argv }) {
   return argv[0] === "apply" || argv[1] === "apply";
 }
 
+const COMMENT_AUTHOR = "github-actions[bot]";
+
 function shouldPostPrComment({ prComment, argv }) {
   if (String(prComment || "").toLowerCase() !== "true") return false;
   return argv[0] === "plan" || argv[1] === "plan";
@@ -104,7 +106,16 @@ async function postPlanComment({
     );
     if (listResp.ok) {
       const comments = await listResp.json();
-      const existing = comments.find((c) => c.body && c.body.includes(marker));
+      // Anyone can post a comment containing the marker. Only reuse a comment
+      // written by the workflow token, or the plan would land in a comment an
+      // outsider can edit afterwards.
+      const existing = comments.find(
+        (c) =>
+          c.user &&
+          c.user.login === COMMENT_AUTHOR &&
+          c.body &&
+          c.body.includes(marker)
+      );
       if (existing) {
         await fetchImpl(`${apiBase}/issues/comments/${existing.id}`, {
           method: "PATCH",
@@ -125,6 +136,23 @@ async function postPlanComment({
   }
 }
 
+// `terraform output -json` reveals sensitive values in clear text. Register
+// them, and every string inside them, as secrets so the runner masks them in
+// logs. Outputs are serialized as JSON when not strings, so mask that too.
+function maskValue(coreModule, value) {
+  if (value === null || value === undefined) return;
+  if (typeof value === "string") {
+    if (value) coreModule.setSecret(value);
+    return;
+  }
+  if (typeof value === "object") {
+    coreModule.setSecret(JSON.stringify(value));
+    for (const key in value) maskValue(coreModule, value[key]);
+    return;
+  }
+  coreModule.setSecret(String(value));
+}
+
 function collectTerraformOutputs(coreModule, cpModule) {
   return new Promise((resolve) => {
     cpModule.execFile(
@@ -138,6 +166,7 @@ function collectTerraformOutputs(coreModule, cpModule) {
         try {
           const data = JSON.parse(outputJson);
           for (const prop in data) {
+            if (data[prop].sensitive) maskValue(coreModule, data[prop].value);
             coreModule.setOutput(prop, data[prop].value);
           }
         } catch (parseError) {
