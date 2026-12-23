@@ -112,14 +112,14 @@ function validateWorkspaceInputs({
   }
 }
 
+// Terraform and OpenTofu parse the CLI config file as HCL 1, which has no escape
+// for `${` or `%{` and reads both literally, so leave them alone.
 function hclEscape(value) {
   return value
     .replace(/\\/g, "\\\\")
     .replace(/"/g, '\\"')
     .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\$\{/g, () => "$${")
-    .replace(/%\{/g, "%%{");
+    .replace(/\r/g, "\\r");
 }
 
 // writeFile applies `mode` only when it creates the file, so tighten the mode
@@ -229,8 +229,8 @@ async function runAction({
     await verifyDownloadChecksumImpl({
       archivePath: scalrCliArchive,
       checksumsUrl: buildScalrCliChecksumsUrl(scalrCliVersion),
-      fetchImpl,
       fileName: getArchiveFileName(scalrCliUrl),
+      toolcacheModule,
     });
 
     coreModule.info("Decompressing Scalr CLI binary");
@@ -331,8 +331,8 @@ async function runAction({
     await verifyDownloadChecksumImpl({
       archivePath: binaryArchive,
       checksumsUrl,
-      fetchImpl,
       fileName: getArchiveFileName(downloadUrl),
+      toolcacheModule,
     });
 
     coreModule.info("Decompressing OpenTofu/Terraform binary");

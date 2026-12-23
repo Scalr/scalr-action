@@ -135,9 +135,9 @@ Do not set `scalr_workspace` together with `scalr_workspace_name` or `scalr_envi
 
 - `binary_wrapper` - Whether or not to install a wrapper to wrap calls of the `tofu/terraform` binary and expose its STDOUT, STDERR, and exit code. Defaults to `true`.
 
-- `binary_output` - true/false. Export OpenTofu/Terraform output variables as Action output variables after a successful `apply`. The OpenTofu/Terraform wrapper needs to be enabled for this to work. Example: `steps.<step-name>.outputs.<terraform_output_name>`. Disabled by default.
+- `binary_output` - true/false. Export OpenTofu/Terraform output variables as Action output variables after a successful `apply`. The OpenTofu/Terraform wrapper needs to be enabled for this to work. Example: `steps.<step-name>.outputs.<terraform_output_name>`. Disabled by default. See [Sensitive outputs](#sensitive-outputs).
 
-- `pr_comment` - true/false. When set to `true` on a `pull_request` workflow, the plan output from the next `tofu/terraform plan` is posted as a PR comment. The comment is updated in-place on subsequent runs (idempotent). Uses `GITHUB_TOKEN` automatically; no extra configuration is required. Disabled by default.
+- `pr_comment` - true/false. When set to `true` on a `pull_request` workflow, the plan output from the next `tofu/terraform plan` is posted as a PR comment. The comment is updated in-place on subsequent runs (idempotent). The step that runs `plan` needs `GITHUB_TOKEN` in its environment, see [PR plan comments](#pr-plan-comments). Disabled by default.
 
 The deprecated inputs `terraform_version`, `terraform_wrapper`, and `terraform_output` are still accepted as aliases for `binary_version`, `binary_wrapper`, and `binary_output` respectively. New workflows should use the `binary_*` names.
 
@@ -152,6 +152,14 @@ The following outputs are available for further steps that call the `tofu/terraf
 - `exitcode` - The exit code of the call to the `tofu/terraform` binary.
 
 - `<terraform_output_var_name>` - Stores the Terraform output variables from last successful `tofu/terraform apply` run if `binary_output: true`.
+
+### Sensitive outputs
+
+With `binary_output: true`, values of `sensitive` outputs are registered as masks after `apply`:
+
+- Values and lines shorter than 6 characters are not masked. Masking `1` or `true` would garble unrelated log lines.
+- GitHub does not pass masked values between jobs. A job output that contains one is skipped with the warning `Skip output '<name>' since it may contain secret`. Read the value in the job that ran `apply`, or fetch it again in the next job.
+- The masks are sent to the runner through STDERR. Do not redirect the STDERR of `apply` to a file or a pipe (`2> apply.log`, `2>&1 | tee apply.log`): the file would contain the values in clear text and the runner may never see the masks. Redirecting STDOUT is safe.
 
 ## PR plan comments
 
@@ -180,9 +188,11 @@ jobs:
           pr_comment: true
       - run: terraform init
       - run: terraform plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 ```
 
-The comment includes a hidden `<!-- scalr-action-plan -->` marker so re-runs update the existing comment instead of creating a new one. Only comments written by `github-actions[bot]` are updated; a marker in anyone else's comment is ignored. `GITHUB_TOKEN` is read automatically from the runner environment; the workflow only needs `pull-requests: write` permission. Comment posting failures are non-fatal — the step still exits with the plan's exit code.
+The comment includes a hidden `<!-- scalr-action-plan -->` marker so re-runs update the existing comment instead of creating a new one. Only comments written by the owner of `GITHUB_TOKEN` are updated; a marker in anyone else's comment is ignored. GitHub does not add `GITHUB_TOKEN` to the environment of `run` steps, so set it on the step that runs `plan`; without it no comment is posted. The default `github.token` needs the `pull-requests: write` permission. A personal or GitHub App token works too. Comment posting failures are non-fatal — the step still exits with the plan's exit code.
 
 ## Credential cleanup
 

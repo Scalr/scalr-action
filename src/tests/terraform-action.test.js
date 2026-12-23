@@ -667,7 +667,8 @@ test("runAction writes credential files with safe JSON/HCL content", async () =>
   const [, terraformRc] = fsModule.writes;
   assert.equal(terraformRc.contents.split("\n").length, 3);
   assert.doesNotMatch(terraformRc.contents, /^injected/m);
-  assert.doesNotMatch(terraformRc.contents, /[^$]\$\{/);
+  // HCL 1 has no escape for template sequences: `$${` would corrupt the token
+  assert.match(terraformRc.contents, / \$\{file/);
 });
 
 test("main rejects hostnames that are not plain hosts", async () => {

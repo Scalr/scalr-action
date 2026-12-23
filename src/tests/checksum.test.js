@@ -7,17 +7,24 @@ const path = require("path");
 
 const { parseChecksums, verifyDownloadChecksum } = require("../checksum");
 
+const CHECKSUMS_URL = "https://example.com/SHA256SUMS";
+
 const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
 
-function writeArchive(contents) {
+function writeTempFile(contents) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scalr-action-"));
-  const file = path.join(dir, "archive.zip");
+  const file = path.join(dir, "file");
   fs.writeFileSync(file, contents);
   return file;
 }
 
-function sumsResponse(text) {
-  return async () => ({ ok: true, text: async () => text });
+function toolcacheServing(checksums) {
+  return {
+    downloadTool: async (url) => {
+      assert.equal(url, CHECKSUMS_URL);
+      return writeTempFile(checksums);
+    },
+  };
 }
 
 test("parseChecksums reads sha256sum output, including binary-mode entries", () => {
@@ -30,46 +37,48 @@ test("parseChecksums reads sha256sum output, including binary-mode entries", () 
 });
 
 test("verifyDownloadChecksum accepts a matching archive", async () => {
-  const archivePath = writeArchive("good");
   await verifyDownloadChecksum({
-    archivePath,
-    checksumsUrl: "https://example.com/SHA256SUMS",
-    fetchImpl: sumsResponse(`${sha("good")}  tool.zip\n`),
+    archivePath: writeTempFile("good"),
+    checksumsUrl: CHECKSUMS_URL,
     fileName: "tool.zip",
+    toolcacheModule: toolcacheServing(`${sha("good")}  tool.zip\n`),
   });
 });
 
 test("verifyDownloadChecksum rejects a tampered archive", async () => {
-  const archivePath = writeArchive("tampered");
   await assert.rejects(
     verifyDownloadChecksum({
-      archivePath,
-      checksumsUrl: "https://example.com/SHA256SUMS",
-      fetchImpl: sumsResponse(`${sha("good")}  tool.zip\n`),
+      archivePath: writeTempFile("tampered"),
+      checksumsUrl: CHECKSUMS_URL,
       fileName: "tool.zip",
+      toolcacheModule: toolcacheServing(`${sha("good")}  tool.zip\n`),
     }),
     /Checksum mismatch for tool.zip/
   );
 });
 
 test("verifyDownloadChecksum fails closed without a checksum entry or file", async () => {
-  const archivePath = writeArchive("good");
+  const archivePath = writeTempFile("good");
   await assert.rejects(
     verifyDownloadChecksum({
       archivePath,
-      checksumsUrl: "https://example.com/SHA256SUMS",
-      fetchImpl: sumsResponse(`${sha("good")}  other.zip\n`),
+      checksumsUrl: CHECKSUMS_URL,
       fileName: "tool.zip",
+      toolcacheModule: toolcacheServing(`${sha("good")}  other.zip\n`),
     }),
     /No checksum for tool.zip/
   );
   await assert.rejects(
     verifyDownloadChecksum({
       archivePath,
-      checksumsUrl: "https://example.com/SHA256SUMS",
-      fetchImpl: async () => ({ ok: false, status: 404, statusText: "Not Found" }),
+      checksumsUrl: CHECKSUMS_URL,
       fileName: "tool.zip",
+      toolcacheModule: {
+        downloadTool: async () => {
+          throw new Error("Unexpected HTTP response: 404");
+        },
+      },
     }),
-    /Failed to download checksums .* 404 Not Found/
+    /Failed to download checksums .*SHA256SUMS: Unexpected HTTP response: 404/
   );
 });

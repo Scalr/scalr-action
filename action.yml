@@ -50,7 +50,7 @@ inputs:
     default: "false"
     required: false
   pr_comment:
-    description: "Post terraform/tofu plan output as a PR comment. GITHUB_TOKEN is injected automatically. Only fires on pull_request and pull_request_target events."
+    description: "Post terraform/tofu plan output as a PR comment. The step that runs plan needs GITHUB_TOKEN in its environment. Only fires on pull_request and pull_request_target events."
     default: "false"
     required: false
 outputs:
