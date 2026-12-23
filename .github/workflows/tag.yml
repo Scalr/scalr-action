@@ -12,9 +12,9 @@ on:
         - test
         - v1
       version:
-        description: 'Version'
+        description: 'Release tag to point at, e.g. v1.9.0'
         default: 'v0.0.0'
-        required: true 
+        required: true
         type: string
 
 jobs:
@@ -23,16 +23,39 @@ jobs:
     runs-on: 'ubuntu-latest'
     permissions:
       contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      VERSION: ${{ inputs.version }}
 
     steps:
-      - uses: actions/checkout@v6
+      - name: Validate inputs
+        shell: bash
+        run: |
+          test "${GITHUB_REF_NAME}" = "master" || {
+            echo "This workflow can only be run from master. Current ref: ${GITHUB_REF_NAME}"
+            exit 1
+          }
+          [[ "$TAG" == "test" || "$TAG" == "v1" ]] || { echo "Unexpected tag: $TAG"; exit 1; }
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "Version must be a release tag like v1.2.3, got: $VERSION"
+            exit 1
+          }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
+      # Only move floating tags to a released version that is already on
+      # master, never to an arbitrary branch or commit.
       - name: Push change to repo
+        shell: bash
         run: |
           git config --global user.email "github@scalr.com"
           git config --global user.name "Github Action"
-          HASH=$(git rev-parse ${{ inputs.version }})
-          git tag -fa -m "Move tag to $HASH" ${{ inputs.tag }} $HASH
-          git push -f origin ${{ inputs.tag }}
+          HASH=$(git rev-parse --verify "refs/tags/${VERSION}^{commit}")
+          git merge-base --is-ancestor "$HASH" origin/master || {
+            echo "${VERSION} ($HASH) is not on master"
+            exit 1
+          }
+          git tag -fa -m "Move tag to $HASH" "$TAG" "$HASH"
+          git push -f origin "refs/tags/${TAG}"

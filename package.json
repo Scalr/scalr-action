@@ -23,6 +23,9 @@
     "@actions/io": "^2.0.0",
     "@actions/tool-cache": "^3.0.1"
   },
+  "overrides": {
+    "undici": "^6.29.2"
+  },
   "devDependencies": {
     "@vercel/ncc": "^0.38.4"
   }

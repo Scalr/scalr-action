@@ -11,6 +11,12 @@ function shouldCollectTerraformOutputs({ code, terraformOutput, argv }) {
   return argv[0] === "apply" || argv[1] === "apply";
 }
 
+const DEFAULT_COMMENT_AUTHOR = "github-actions[bot]";
+
+// Shorter values such as `1`, `true` or `{}` would turn unrelated log text into
+// *** and make the runner drop every job output that contains them.
+const MIN_MASK_LENGTH = 6;
+
 function shouldPostPrComment({ prComment, argv }) {
   if (String(prComment || "").toLowerCase() !== "true") return false;
   return argv[0] === "plan" || argv[1] === "plan";
@@ -59,6 +65,26 @@ function formatPlanComment(stdout, stderr, exitcode) {
   return parts.join("\n");
 }
 
+// GITHUB_TOKEN may hold a personal or GitHub App token, so ask GitHub who it
+// belongs to. `viewer` also works for installation tokens, unlike REST /user.
+async function resolveTokenLogin({ env, fetchImpl, headers }) {
+  try {
+    const response = await fetchImpl(
+      env.GITHUB_GRAPHQL_URL || "https://api.github.com/graphql",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ query: "query { viewer { login } }" }),
+      }
+    );
+    if (!response.ok) return DEFAULT_COMMENT_AUTHOR;
+    const payload = await response.json();
+    return payload?.data?.viewer?.login || DEFAULT_COMMENT_AUTHOR;
+  } catch {
+    return DEFAULT_COMMENT_AUTHOR;
+  }
+}
+
 async function postPlanComment({
   exitcode,
   stderr,
@@ -104,7 +130,17 @@ async function postPlanComment({
     );
     if (listResp.ok) {
       const comments = await listResp.json();
-      const existing = comments.find((c) => c.body && c.body.includes(marker));
+      const marked = comments.filter(
+        (c) => c.user && c.body && c.body.includes(marker)
+      );
+      // Anyone can post a comment containing the marker. Only reuse a comment
+      // written with the same token, or the plan would land in a comment an
+      // outsider can edit afterwards.
+      const author =
+        marked.length > 0
+          ? await resolveTokenLogin({ env, fetchImpl, headers })
+          : "";
+      const existing = marked.find((c) => c.user.login === author);
       if (existing) {
         await fetchImpl(`${apiBase}/issues/comments/${existing.id}`, {
           method: "PATCH",
@@ -125,7 +161,33 @@ async function postPlanComment({
   }
 }
 
-function collectTerraformOutputs(coreModule, cpModule) {
+// `terraform output -json` reveals sensitive values in clear text. Register
+// them, and every string inside them, as secrets so the runner masks them in
+// logs. Outputs are serialized as JSON when not strings, so mask that too.
+function maskValue(stderrStream, value) {
+  if (value === null || value === undefined) return;
+  if (typeof value === "object") {
+    maskText(stderrStream, JSON.stringify(value));
+    for (const key in value) maskValue(stderrStream, value[key]);
+    return;
+  }
+  maskText(stderrStream, String(value));
+}
+
+// core.setSecret prints the value to stdout, which users redirect to files or
+// pipe to jq as plain terraform output. The runner reads commands from stderr
+// as well, so register the masks there.
+function maskText(stderrStream, text) {
+  // The runner registers every line of a multi-line secret as its own mask, so
+  // split here to apply the minimum length to each of them.
+  for (const line of text.split(/[\r\n]+/)) {
+    const secret = line.trim();
+    if (secret.length < MIN_MASK_LENGTH) continue;
+    stderrStream.write(`::add-mask::${secret.replace(/%/g, "%25")}\n`);
+  }
+}
+
+function collectTerraformOutputs(coreModule, cpModule, stderrStream) {
   return new Promise((resolve) => {
     cpModule.execFile(
       "terraform-bin",
@@ -138,6 +200,7 @@ function collectTerraformOutputs(coreModule, cpModule) {
         try {
           const data = JSON.parse(outputJson);
           for (const prop in data) {
+            if (data[prop].sensitive) maskValue(stderrStream, data[prop].value);
             coreModule.setOutput(prop, data[prop].value);
           }
         } catch (parseError) {
@@ -160,6 +223,7 @@ function runWrapper({
   exit = process.exit.bind(process),
   fetchImpl = fetch,
   readEventFileImpl = (p) => fs.readFileSync(p, "utf8"),
+  stderrStream = process.stderr,
 } = {}) {
   let stderr = "";
   let stdout = "";
@@ -176,7 +240,7 @@ function runWrapper({
         argv,
       })
     ) {
-      await collectTerraformOutputs(coreModule, cpModule);
+      await collectTerraformOutputs(coreModule, cpModule, stderrStream);
       exit(0);
       return;
     }
