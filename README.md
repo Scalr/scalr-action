@@ -1,6 +1,6 @@
 # scalr-action
 
-The Scalr GitHub Action is used to automate Terraform and OpenTofu runs within Scalr, a cost-effective, drop-in replacement for Terraform Cloud with feature parity and better GitOps support. This action allows you to trigger and manage Terraform plans and applies, streamline CI/CD pipelines, and integrate infrastructure automation directly into your GitHub workflows.
+The Scalr GitHub Action is used to automate Terraform and OpenTofu runs within Scalr. Scalr is a drop-in upgrade to Terraform Cloud. This action allows you to trigger and manage Terraform plans and applies, streamline CI/CD pipelines, and integrate infrastructure automation directly into your GitHub workflows.
 
 The `scalr-action` is written in JavaScript that sets up the Scalr and OpenTofu/Terraform CLI. The action does the following:
 
